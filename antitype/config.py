@@ -98,7 +98,7 @@ class UiConfig:
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    blocked_apps: list[str] = field(default_factory=lambda: ["1Password", "Keychain Access"])
+    blocked_apps: list[str] = field(default_factory=lambda: ["1Password", "KeePass", "KeePassXC", "CredentialUIBroker", "Keychain Access"])
 
 
 @dataclass(frozen=True)

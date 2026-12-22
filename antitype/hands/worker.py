@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import platform
 import time
 from typing import Any
 
@@ -31,6 +32,8 @@ Rules:
 - When the task is complete, reply with a concise 3-6 word summary (e.g., "Drafted coffee-break note.") and do not issue more tool calls.
 """
 
+
+_SYSTEM_PROMPT += f"\nHost operating system: {platform.system()}. Use its native shortcuts.\n"
 
 def _parse_keys(raw: str) -> list[str]:
     return [k.strip().lower() for k in raw.replace("+", " ").split() if k.strip()]

@@ -58,6 +58,11 @@ class WindowsDesktopTests(unittest.TestCase):
         self.desktop = WindowsDesktopController(
             blocked_apps=["1Password", "KeePass.exe"], backend=self.backend)
 
+    def test_windows_password_managers_in_safe_defaults(self):
+        from antitype.config import SafetyConfig
+        names = {WindowsDesktopController._normalize(n) for n in SafetyConfig().blocked_apps}
+        self.assertTrue({"1password", "keepass", "keepassxc"}.issubset(names))
+
     def test_primary_monitor_selected_by_origin_not_enumeration_order(self):
         capture = mock.Mock(monitors=[{}, {"left": -1920, "top": 0}, {"left": 0, "top": 0}])
         self.assertIs(NativeWindowsBackend._primary(capture), capture.monitors[2])

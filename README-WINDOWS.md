@@ -20,7 +20,9 @@ the person's permission. Do not install on a company PC without approval.
 | AVFoundation webcam | DirectShow webcam, or an existing photo |
 | Mac-specific dependency installation | OS-marked dependencies and Windows/Linux offline CI |
 
-The unit suite tests behavior with injected native backends. A passing Windows
+The unit suite tests behavior with injected native backends. A real local
+faster-whisper `tiny.en` CPU/int8 warmup/inference smoke over synthetic silence
+also passed on the isolated Linux worker (no hosted API or personal audio). A passing Windows
 runner proves installation/imports/offline tests, **not** a completed live call
 or the physical desktop safety checks below.
 
@@ -189,7 +191,9 @@ runtime tests are provided, not a claimed full type-check pass.
 - Actual LiveKit token acceptance, phone WebRTC/media, Anam avatar creation/
   video, Anthropic model/toolset compatibility, ElevenLabs account/voice access,
   streaming, cost, quotas, cancellation or end-to-end latency.
-- Actual CPU STT model download/inference and microphone/VAD accuracy.
+- CPU STT on Windows with real microphone speech and VAD accuracy. The
+  Linux CPU smoke used only `tiny.en` and synthetic silence, not the default
+  `small.en` model or an actual conversation.
 - Physical Ctrl+Alt+F10 registration/trigger, collisions with installed software,
   behavior under load, and real blocked-app capture/input rejection.
 - Real Windows mouse/Unicode/layout behavior, drags/held-key release, screen

@@ -52,4 +52,4 @@ body_masked_scan = true
 show_hud = true
 
 [safety]
-blocked_apps = ["1Password", "Keychain Access"]
+blocked_apps = ["1Password", "KeePass", "KeePassXC", "CredentialUIBroker", "Keychain Access"]
