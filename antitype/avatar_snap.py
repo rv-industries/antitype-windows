@@ -1,4 +1,4 @@
-"""On-the-fly macOS webcam capture -> Anam One-Shot Avatar API (POST /v1/avatars)."""
+"""On-the-fly Windows/macOS webcam capture -> Anam One-Shot Avatar API (POST /v1/avatars)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -32,21 +33,28 @@ def _require_ffmpeg() -> str:
     if not ffmpeg_bin:
         raise RuntimeError(
             "ffmpeg not found on PATH (required for webcam capture). "
-            "Install it with: brew install ffmpeg"
+            "Install ffmpeg and add its bin directory to PATH (Windows: winget install Gyan.FFmpeg; macOS: brew install ffmpeg)."
         )
     return ffmpeg_bin
 
 
 def list_cameras() -> list[tuple[str, str]]:
-    """List available macOS AVFoundation webcam devices (excluding screen capture)."""
+    """List Windows DirectShow or macOS AVFoundation video devices."""
     ffmpeg_bin = _require_ffmpeg()
+    backend = "dshow" if sys.platform == "win32" else "avfoundation"
     proc = subprocess.run(
-        [ffmpeg_bin, "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+        [ffmpeg_bin, "-f", backend, "-list_devices", "true", "-i", "dummy" if backend == "dshow" else ""],
         capture_output=True,
         text=True,
         check=False,
     )
     cameras: list[tuple[str, str]] = []
+    if backend == "dshow":
+        for line in proc.stderr.splitlines():
+            match = re.search(r'"(.+)"\s+\(video\)', line)
+            if match:
+                cameras.append((str(len(cameras)), match.group(1)))
+        return cameras
     in_video = False
     for line in proc.stderr.splitlines():
         if "AVFoundation video devices:" in line:
@@ -72,7 +80,7 @@ def capture_webcam_photo(
     camera: str = "0",
     countdown: int = 3,
 ) -> Path:
-    """Capture a crisp, auto-exposure-settled JPEG frame from the macOS webcam."""
+    """Capture an auto-exposure-settled JPEG using the native ffmpeg device."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     print(
         "\nFraming tip: sit upright at eye level with chin level (neck clearly visible), "
@@ -94,18 +102,26 @@ def capture_webcam_photo(
     ]
 
     ffmpeg_bin = _require_ffmpeg()
+    windows = sys.platform == "win32"
+    if windows:
+        if camera.isdecimal():
+            cameras = dict(list_cameras())
+            if camera not in cameras:
+                raise ValueError("Camera index not found; run snap-avatar --list-cameras.")
+            camera = cameras[camera]
+        input_variants = [[], ["-video_size", "1280x720"]]
     last_err = ""
     for extra_args in input_variants:
         cmd = [
             ffmpeg_bin,
             "-y",
             "-f",
-            "avfoundation",
+            "dshow" if windows else "avfoundation",
             "-framerate",
             "30",
             *extra_args,
             "-i",
-            f"{camera}:none",
+            f"video={camera}" if windows else f"{camera}:none",
             "-vf",
             "select=eq(n\\,60)",
             "-vframes",
@@ -126,7 +142,7 @@ def capture_webcam_photo(
 
     raise RuntimeError(
         f"Failed to capture webcam photo from camera {camera!r}: {last_err}. "
-        "Check camera index with `antitype snap-avatar --list-cameras` and macOS Camera permissions."
+        "Check camera index with `antitype snap-avatar --list-cameras` and OS Camera privacy permissions."
     )
 
 

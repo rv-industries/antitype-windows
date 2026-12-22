@@ -1,13 +1,7 @@
-"""Native macOS desktop control, independent Quartz kill-switch, and computer-use worker."""
-
-from .desktop import BlockedAppError, DesktopHaltedError, MacDesktopController
-from .killswitch import QuartzKillSwitch
+"""Platform-selected desktop control, independent kill switch, computer worker."""
+from .desktop import BlockedAppError, DesktopHaltedError, DesktopController, MacDesktopController
+from .killswitch import KillSwitch, QuartzKillSwitch
 from .worker import ComputerUseWorker
 
-__all__ = [
-    "BlockedAppError",
-    "ComputerUseWorker",
-    "DesktopHaltedError",
-    "MacDesktopController",
-    "QuartzKillSwitch",
-]
+__all__ = ["BlockedAppError", "DesktopHaltedError", "DesktopController",
+           "MacDesktopController", "KillSwitch", "QuartzKillSwitch", "ComputerUseWorker"]

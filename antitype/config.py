@@ -33,7 +33,11 @@ class AnthropicConfig:
 
 @dataclass(frozen=True)
 class VoiceConfig:
-    model: str = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16"
+    provider: str = "elevenlabs"
+    model: str = "eleven_turbo_v2_5"
+    api_key_env: str = "ELEVEN_API_KEY"
+    voice_id: str = ""
+    voice_consent: bool = False
     ref_audio: str = "data/voice_ref.wav"
     ref_text_path: str = "data/voice_ref.txt"
     clone_mode: str = "icl"
@@ -41,11 +45,36 @@ class VoiceConfig:
     sample_rate: int = 24000
     max_tokens: int = 1024
 
+    def __post_init__(self) -> None:
+        if self.provider not in {"elevenlabs", "mlx"}:
+            raise ValueError("[voice].provider must be 'elevenlabs' or 'mlx'")
+        if type(self.voice_consent) is not bool:
+            raise ValueError("[voice].voice_consent must be a TOML boolean")
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ValueError("[voice].model must be a nonempty string")
+        if not isinstance(self.voice_id, str) or not isinstance(self.api_key_env, str):
+            raise ValueError("[voice].voice_id and api_key_env must be strings")
+
 
 @dataclass(frozen=True)
 class SttConfig:
-    model: str = "mlx-community/whisper-large-v3-turbo"
+    provider: str = "faster-whisper"
+    model: str = "small.en"
+    language: str = "en"
+    cpu_threads: int = 4
     vad_silence_ms: int = 350
+
+    def __post_init__(self) -> None:
+        if self.provider not in {"faster-whisper", "mlx"}:
+            raise ValueError("[stt].provider must be 'faster-whisper' or 'mlx'")
+        if type(self.cpu_threads) is not int or self.cpu_threads < 1:
+            raise ValueError("[stt].cpu_threads must be a positive integer")
+        if not isinstance(self.model, str) or not self.model.strip():
+            raise ValueError("[stt].model must be a nonempty string")
+        if not isinstance(self.language, str):
+            raise ValueError("[stt].language must be a string (empty for auto-detect)")
+        if type(self.vad_silence_ms) is not int or self.vad_silence_ms < 0:
+            raise ValueError("[stt].vad_silence_ms must be a nonnegative integer")
 
 
 @dataclass(frozen=True)
@@ -69,7 +98,7 @@ class UiConfig:
 
 @dataclass(frozen=True)
 class SafetyConfig:
-    blocked_apps: list[str] = field(default_factory=lambda: ["1Password", "Keychain Access"])
+    blocked_apps: list[str] = field(default_factory=lambda: ["1Password", "KeePass", "KeePassXC", "CredentialUIBroker", "Keychain Access"])
 
 
 @dataclass(frozen=True)

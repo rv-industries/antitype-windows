@@ -8,3 +8,12 @@ out_*.wav
 *.wav
 *.m4a
 data/
+
+# Local credentials and development/build artifacts
+.env.*
+!.env.example
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.log

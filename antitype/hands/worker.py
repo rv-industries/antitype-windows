@@ -1,10 +1,11 @@
-"""Async macOS Computer-Use Worker powered by claude-sonnet-5-5 and TaskBus."""
+"""Async cross-platform Computer-Use Worker powered by claude-sonnet-5-5 and TaskBus."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import logging
+import platform
 import time
 from typing import Any
 
@@ -15,22 +16,24 @@ from antitype.config import AnthropicConfig, resolve_env
 from antitype.hands.desktop import (
     BlockedAppError,
     DesktopHaltedError,
-    MacDesktopController,
+    DesktopController,
 )
 
 logger = logging.getLogger(__name__)
 
-_SYSTEM_PROMPT = """You are Antitype's autonomous macOS computer-use worker executing a task on the user's MacBook Pro.
+_SYSTEM_PROMPT = """You are Antitype's autonomous computer-use worker executing a task on the user's desktop.
 
 Rules:
 - Operate cleanly, carefully, and visibly on the desktop. Never touch password managers, Keychain Access, or financial/destructive actions.
 - Before every tool call, output a crisp 3-5 word present-participle intent label ending with "…" (e.g., "Opening Spotlight…", "Launching TextEdit…", "Drafting coffee-break note…"). No long explanations or markdown.
-- When using Spotlight (Cmd+Space) or any search/autocomplete popup, NEVER press Return in the same turn as typing the query. Stop after typing so you can inspect the screenshot first and verify the highlighted top result is actually the intended Application (not a file or folder with a similar name). If the wrong item is highlighted, type ".app" (e.g., "TextEdit.app"), use arrow keys, or click the Application entry directly.
+- When using Windows Start/search (Super key or Ctrl+Esc), macOS Spotlight (Cmd+Space), or any search/autocomplete popup, NEVER press Return in the same turn as typing the query. Stop after typing so you can inspect the screenshot first and verify the highlighted top result is actually the intended Application (not a file or folder with a similar name). If the wrong item is highlighted, refine the query, use arrow keys, or click the intended Application entry directly. Use Windows shortcuts on Windows (Ctrl+C/V, Super for Start), not macOS Cmd shortcuts.
 - Always check the `Active app:` line and screenshot after opening or switching apps; if the wrong file or app opened, close it cleanly and retry.
 - If a `[LIVE USER REDIRECT]` arrives, acknowledge it and pivot to it cleanly right away.
 - When the task is complete, reply with a concise 3-6 word summary (e.g., "Drafted coffee-break note.") and do not issue more tool calls.
 """
 
+
+_SYSTEM_PROMPT += f"\nHost operating system: {platform.system()}. Use its native shortcuts.\n"
 
 def _parse_keys(raw: str) -> list[str]:
     return [k.strip().lower() for k in raw.replace("+", " ").split() if k.strip()]
@@ -45,7 +48,7 @@ def _is_search_launcher_hotkey(name: str, inp: dict[str, Any]) -> bool:
         for k in keys
     )
     has_alt = any(k in ("alt", "alt_l", "alt_r", "option") for k in keys)
-    return (has_cmd or has_alt) and "space" in keys
+    return ((has_cmd or has_alt) and "space" in keys) or (has_cmd and len(keys) == 1) or ("ctrl" in keys and "esc" in keys)
 
 
 def _is_confirm_key(name: str, inp: dict[str, Any]) -> bool:
@@ -207,7 +210,7 @@ class ComputerUseWorker:
         self,
         *,
         cfg: AnthropicConfig,
-        desktop: MacDesktopController,
+        desktop: DesktopController,
         bus: InMemoryTaskBus,
     ) -> None:
         self._cfg = cfg

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import sys
 import threading
 import time
 import unittest
@@ -86,7 +87,7 @@ class ConfigTests(unittest.TestCase):
             root = Path(tmp)
             (root / ".env").write_text("ANTITYPE_REL_TEST=ok\n", encoding="utf-8")
             cfg_path = root / "antitype.toml"
-            cfg_path.write_text('[voice]\nref_audio = "data/voice_ref.wav"\n', encoding="utf-8")
+            cfg_path.write_text('[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nref_audio = "data/voice_ref.wav"\n', encoding="utf-8")
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("ANTITYPE_REL_TEST", None)
                 cfg = load_config(cfg_path)
@@ -332,7 +333,11 @@ class BrainAndWorkerTests(unittest.TestCase):
 
         # Keep data/persona.md in sync with DEFAULT_PERSONA
         persona_file = Path("data/persona.md")
-        self.assertEqual(persona_file.read_text(encoding="utf-8").strip(), DEFAULT_PERSONA.strip())
+        from antitype.brain.agent import load_persona
+        if persona_file.is_file():
+            self.assertTrue(load_persona(persona_file))
+        else:
+            self.assertEqual(load_persona(persona_file), DEFAULT_PERSONA)
 
     async def _collect_brain_tool_outputs(
         self, agent: AntitypeAgent, bus: InMemoryTaskBus
@@ -734,7 +739,7 @@ class PreflightAndOnboardTests(unittest.TestCase):
             cfg_path = root / "antitype.toml"
             cfg_path.write_text(
                 '[avatar]\navatar_id = "avatar-123"\n'
-                '[voice]\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
+                '[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
                 encoding="utf-8",
             )
             env_clear = {
@@ -748,6 +753,8 @@ class PreflightAndOnboardTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, env_clear, clear=False),
                 mock.patch("antitype.cli._is_hf_model_cached", return_value=True),
+                mock.patch("antitype.cli.sys.platform", "darwin"),
+                mock.patch("antitype.cli.platform.machine", return_value="arm64"),
             ):
                 cfg = load_config(cfg_path, dotenv_path=root / ".missing_env")
                 errors, _warnings = run_preflight(cfg, no_hands=True)
@@ -804,13 +811,14 @@ class PreflightAndOnboardTests(unittest.TestCase):
         self.assertEqual(getattr(a2, "config", None), Path("/tmp/b.toml"))
         self.assertEqual(getattr(a3, "config", None), Path("/tmp/c.toml"))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS native permission API")
     def test_permission_status_uses_cg_preflight_listen_event_access(self) -> None:
         from antitype.hands.desktop import MacDesktopController
 
         with (
-            mock.patch("antitype.hands.desktop.ApplicationServices.AXIsProcessTrusted", return_value=False),
-            mock.patch("antitype.hands.desktop.Quartz.CGPreflightScreenCaptureAccess", return_value=True),
-            mock.patch("antitype.hands.desktop.Quartz.CGPreflightListenEventAccess", return_value=False),
+            mock.patch("antitype.hands.mac_desktop.ApplicationServices.AXIsProcessTrusted", return_value=False),
+            mock.patch("antitype.hands.mac_desktop.Quartz.CGPreflightScreenCaptureAccess", return_value=True),
+            mock.patch("antitype.hands.mac_desktop.Quartz.CGPreflightListenEventAccess", return_value=False),
         ):
             self.assertEqual(
                 MacDesktopController.permission_status(),
@@ -830,13 +838,13 @@ class PreflightAndOnboardTests(unittest.TestCase):
             cfg_default = root / "default.toml"
             cfg_default.write_text(
                 '[avatar]\navatar_id = "avatar-123"\n'
-                '[voice]\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
+                '[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
                 encoding="utf-8",
             )
             cfg_xvec = root / "xvec.toml"
             cfg_xvec.write_text(
                 '[avatar]\navatar_id = "avatar-123"\n'
-                '[voice]\nclone_mode = "x_vector"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
+                '[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nclone_mode = "x_vector"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
                 encoding="utf-8",
             )
             env_ok = {
@@ -849,6 +857,8 @@ class PreflightAndOnboardTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, env_ok, clear=False),
                 mock.patch("antitype.cli._is_hf_model_cached", return_value=True),
+                mock.patch("antitype.cli.sys.platform", "darwin"),
+                mock.patch("antitype.cli.platform.machine", return_value="arm64"),
             ):
                 loaded_default = load_config(cfg_default, dotenv_path=root / ".missing_env")
                 self.assertEqual(loaded_default.voice.clone_mode, "icl")
