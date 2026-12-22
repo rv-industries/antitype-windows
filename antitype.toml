@@ -12,7 +12,16 @@ hands_effort = "medium"
 computer_toolset = "computer_toolset_20260801"
 
 [voice]
-model = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16"
+# Cloud speech uses only this existing voice ID. Create it yourself with consent
+# in ElevenLabs; Antitype never uploads reference recordings or creates voices.
+provider = "elevenlabs"
+model = "eleven_turbo_v2_5"
+api_key_env = "ELEVEN_API_KEY"
+voice_id = ""
+voice_consent = false
+# Apple Silicon alternative: provider = "mlx"
+# model = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16"
+# The following reference fields are used only by MLX:
 ref_audio = "data/voice_ref.wav"
 ref_text_path = "data/voice_ref.txt"
 streaming_interval = 0.32
@@ -20,13 +29,18 @@ sample_rate = 24000
 max_tokens = 1024
 
 [stt]
-model = "mlx-community/whisper-large-v3-turbo"
+provider = "faster-whisper"
+model = "small.en"
+language = "en"
+cpu_threads = 4
+# Apple Silicon alternative: provider = "mlx"
+# model = "mlx-community/whisper-large-v3-turbo"
 vad_silence_ms = 350
 
 [avatar]
 api_key_env = "ANAM_API_KEY"
 avatar_model = "cara-4"
-avatar_id = "c24ce91a-37e7-4322-9def-5190d4a1e770"  # data/avatar_snap.jpg (auto + widerPercent=30)
+avatar_id = ""  # Configure your own Anam avatar (or ANAM_AVATAR_ID).
 expressivity = 0.35
 custom_style_prompt = "Stay composed and seated back naturally at your desk with steady eye contact and subtle head movement."
 resume_false_interruption = false
