@@ -157,8 +157,12 @@ class SpeechTests(unittest.TestCase):
             cfg = replace(cfg, stt=SttConfig(model="weights"))
             with mock.patch("antitype.stt.create_stt") as factory:
                 cli._create_configured_stt(cfg)
-            self.assertEqual(factory.call_args.args[0].model, str(Path(root) / "weights"))
-            self.assertEqual(cli._speech_model_path(cfg, "Whisper STT", "weights", cached_only=True), Path(root) / "weights")
+            # Windows TEMP can use an 8.3 alias while config paths are resolved
+            # to the long user directory. Compare the actual target, not spelling.
+            expected = Path(root) / "weights"
+            self.assertTrue(Path(factory.call_args.args[0].model).samefile(expected))
+            self.assertTrue(cli._speech_model_path(
+                cfg, "Whisper STT", "weights", cached_only=True).samefile(expected))
 
     def test_cpu_int8_and_lazy_segments_are_consumed(self):
         engine = create_stt(SttConfig(model="custom-repo/model", cpu_threads=2))
