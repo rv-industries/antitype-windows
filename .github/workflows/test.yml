@@ -1,0 +1,23 @@
+name: Portable unit tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.9.26"
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - run: uv run python -m pytest -q
+      - run: uv run ruff check antitype tests --select E9,F63,F7,F82
+      - run: uv run python -m compileall -q antitype
+      - run: uv build
