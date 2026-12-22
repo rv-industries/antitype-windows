@@ -8,7 +8,7 @@ from unittest import mock
 from PIL import Image
 
 from antitype.hands.errors import BlockedAppError, DesktopHaltedError
-from antitype.hands.windows_desktop import WindowsDesktopController
+from antitype.hands.windows_desktop import WindowsDesktopController, NativeWindowsBackend
 from antitype.hands.windows_killswitch import WindowsKillSwitch
 
 
@@ -57,6 +57,27 @@ class WindowsDesktopTests(unittest.TestCase):
         self.backend = FakeBackend()
         self.desktop = WindowsDesktopController(
             blocked_apps=["1Password", "KeePass.exe"], backend=self.backend)
+
+    def test_primary_monitor_selected_by_origin_not_enumeration_order(self):
+        capture = mock.Mock(monitors=[{}, {"left": -1920, "top": 0}, {"left": 0, "top": 0}])
+        self.assertIs(NativeWindowsBackend._primary(capture), capture.monitors[2])
+
+    def test_halt_stays_latched_when_button_release_fails(self):
+        self.desktop.mouse_down()
+        self.backend.button = mock.Mock(side_effect=OSError("session lost"))
+        self.desktop.halt()
+        self.assertTrue(self.desktop.is_halted)
+
+    def test_capture_discarded_when_halted_during_capture(self):
+        self.backend.after_capture = self.desktop.halt
+        with self.assertRaises(DesktopHaltedError):
+            self.desktop.screenshot()
+
+    def test_modifiers_released_on_blocked_focus_change(self):
+        self.backend.after_key = lambda: setattr(self.backend, "front", "1Password.exe")
+        with self.assertRaises(BlockedAppError):
+            self.desktop.hold_key(["ctrl", "v"], 1)
+        self.assertEqual(self.backend.events[-1], ("key", "ctrl", False))
 
     def test_primary_monitor_scaled_coordinates_and_capture(self):
         self.assertEqual(self.desktop.display_size, (1280, 720))
