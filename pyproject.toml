@@ -4,22 +4,29 @@ version = "0.1.0"
 description = "Local-voice real-time digital clone runtime"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "mlx-audio>=0.6.12,<0.7",
-    "mlx-whisper>=0.4.3,<0.5",
+    "mlx-audio>=0.6.12,<0.7; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-whisper>=0.4.3,<0.5; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "faster-whisper>=1.2,<2.0",
+    "pywin32>=311; sys_platform == 'win32'",
+    "mss>=10,<11",
+    "psutil>=7,<8",
+    "pillow>=11,<13",
+    "pynput>=1.8,<2; sys_platform == 'win32'",
     "huggingface-hub>=2.0,<3.0",
-    "livekit-agents[anam,anthropic,silero]>=1.8,<2.0",
+    "livekit-agents[anam,anthropic,elevenlabs,silero]>=1.8,<2.0",
     "anthropic>=1.17,<2.0",
     "aiohttp>=3.14,<4.0",
     "soundfile>=0.14,<1.0",
     "numpy>=2.0,<3.0",
     "requests>=2.32,<3.0",
     "tomlkit>=0.15,<1.0",
-    "pyobjc-framework-Quartz>=13.0,<14.0",
-    "pyobjc-framework-Cocoa>=13.0,<14.0",
-    "pyobjc-framework-ApplicationServices>=13.0,<14.0",
+    "pyobjc-framework-Quartz>=13.0,<14.0; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa>=13.0,<14.0; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=13.0,<14.0; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]
+dev = ["pytest>=9,<10", "ruff>=0.14,<1"]
 # Kept as empty compatibility extras so `uv sync --extra avatar --extra desktop` still succeeds.
 avatar = []
 desktop = []

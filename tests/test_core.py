@@ -87,7 +87,7 @@ class ConfigTests(unittest.TestCase):
             root = Path(tmp)
             (root / ".env").write_text("ANTITYPE_REL_TEST=ok\n", encoding="utf-8")
             cfg_path = root / "antitype.toml"
-            cfg_path.write_text('[voice]\nref_audio = "data/voice_ref.wav"\n', encoding="utf-8")
+            cfg_path.write_text('[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nref_audio = "data/voice_ref.wav"\n', encoding="utf-8")
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("ANTITYPE_REL_TEST", None)
                 cfg = load_config(cfg_path)
@@ -739,7 +739,7 @@ class PreflightAndOnboardTests(unittest.TestCase):
             cfg_path = root / "antitype.toml"
             cfg_path.write_text(
                 '[avatar]\navatar_id = "avatar-123"\n'
-                '[voice]\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
+                '[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
                 encoding="utf-8",
             )
             env_clear = {
@@ -753,6 +753,8 @@ class PreflightAndOnboardTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, env_clear, clear=False),
                 mock.patch("antitype.cli._is_hf_model_cached", return_value=True),
+                mock.patch("antitype.cli.sys.platform", "darwin"),
+                mock.patch("antitype.cli.platform.machine", return_value="arm64"),
             ):
                 cfg = load_config(cfg_path, dotenv_path=root / ".missing_env")
                 errors, _warnings = run_preflight(cfg, no_hands=True)
@@ -836,13 +838,13 @@ class PreflightAndOnboardTests(unittest.TestCase):
             cfg_default = root / "default.toml"
             cfg_default.write_text(
                 '[avatar]\navatar_id = "avatar-123"\n'
-                '[voice]\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
+                '[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
                 encoding="utf-8",
             )
             cfg_xvec = root / "xvec.toml"
             cfg_xvec.write_text(
                 '[avatar]\navatar_id = "avatar-123"\n'
-                '[voice]\nclone_mode = "x_vector"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
+                '[stt]\nprovider = "mlx"\n[voice]\nprovider = "mlx"\nclone_mode = "x_vector"\nref_audio = "data/voice_ref.wav"\nref_text_path = "data/voice_ref.txt"\n',
                 encoding="utf-8",
             )
             env_ok = {
@@ -855,6 +857,8 @@ class PreflightAndOnboardTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, env_ok, clear=False),
                 mock.patch("antitype.cli._is_hf_model_cached", return_value=True),
+                mock.patch("antitype.cli.sys.platform", "darwin"),
+                mock.patch("antitype.cli.platform.machine", return_value="arm64"),
             ):
                 loaded_default = load_config(cfg_default, dotenv_path=root / ".missing_env")
                 self.assertEqual(loaded_default.voice.clone_mode, "icl")

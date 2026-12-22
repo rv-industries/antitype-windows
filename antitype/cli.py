@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 import os
+import platform
 from pathlib import Path
 import shutil
 import signal
@@ -32,9 +33,9 @@ class _SpawnOptions:
     greeting: str
     avatar_id: str
     ephemeral_avatar_id: str = ""
-    prewarmed_synth: Any = None
+    prewarmed_tts: Any = None
+    prewarmed_stt: Any = None
     prewarmed_vad: Any = None
-    stt_prewarmed: bool = False
 
 
 def _inspect_voice_ref(wav_path: Path, expected_sr: int) -> tuple[bool, bool, str]:
@@ -83,7 +84,7 @@ def _dir_has_model_weights(model_dir: Path) -> bool:
                 return all((model_dir / shard).is_file() for shard in shards)
         except (OSError, json.JSONDecodeError):
             return False
-    return any(model_dir.glob("*.safetensors")) or any(model_dir.glob("*.npz"))
+    return any(model_dir.glob("*.safetensors")) or any(model_dir.glob("*.npz")) or (model_dir / "model.bin").is_file()
 
 
 def _is_hf_model_cached(model_id: str) -> bool | None:
@@ -97,7 +98,7 @@ def _is_hf_model_cached(model_id: str) -> bool | None:
         snap_dir = Path(
             snapshot_download(
                 repo_id=model_id,
-                allow_patterns=["*.json", "*.safetensors", "*.npz"],
+                allow_patterns=["*.json", "*.safetensors", "*.npz", "*.bin"],
                 local_files_only=True,
             )
         )
@@ -112,6 +113,91 @@ def _is_hf_model_cached(model_id: str) -> bool | None:
         ) or isinstance(exc, (FileNotFoundError, OSError)):
             return False
         return None
+
+
+def _local_models(cfg: AntitypeConfig) -> list[tuple[str, str]]:
+    models = []
+    if cfg.voice.provider == "mlx":
+        models.append(("Voice TTS", cfg.voice.model))
+    models.append(("Whisper STT", cfg.stt.model))
+    return models
+
+
+def _speech_model_path(cfg: AntitypeConfig, label: str, model_id: str, *, cached_only: bool) -> Path:
+    local_dir = cfg.resolve_path(model_id)
+    if local_dir.is_dir():
+        return local_dir
+    if label == "Whisper STT" and cfg.stt.provider == "faster-whisper":
+        from faster_whisper.utils import download_model
+
+        return Path(download_model(model_id, local_files_only=cached_only))
+    from huggingface_hub import snapshot_download
+
+    return Path(snapshot_download(repo_id=model_id, local_files_only=cached_only))
+
+
+def _speech_model_cached(cfg: AntitypeConfig, label: str, model_id: str) -> bool | None:
+    if label != "Whisper STT" or cfg.stt.provider != "faster-whisper":
+        local = cfg.resolve_path(model_id)
+        return _is_hf_model_cached(str(local) if local.is_dir() else model_id)
+    try:
+        path = _speech_model_path(cfg, label, model_id, cached_only=True)
+        # These files prevent hidden tokenizer/preprocessor downloads at runtime.
+        return all((path / name).is_file() for name in
+                   ("config.json", "model.bin", "tokenizer.json", "preprocessor_config.json"))
+    except (OSError, ValueError):
+        return False
+    except Exception:
+        return None
+
+
+def _create_configured_stt(cfg: AntitypeConfig) -> Any:
+    from antitype.stt import create_stt
+
+    stt_cfg = cfg.stt
+    if cfg.resolve_path(stt_cfg.model).is_dir():
+        stt_cfg = replace(stt_cfg, model=str(cfg.resolve_path(stt_cfg.model)))
+    return create_stt(stt_cfg)
+
+
+async def _prewarm_speech(cfg: AntitypeConfig, opts: _SpawnOptions) -> None:
+    from antitype.voice import create_tts, warmup_tts
+
+    opts.prewarmed_stt = _create_configured_stt(cfg)
+    await opts.prewarmed_stt.warmup()
+    # Cloud engines belong to the job's event loop. Register the plugin on the
+    # main thread, but do not open a connection or synthesize warmup text here.
+    if cfg.voice.provider == "mlx":
+        opts.prewarmed_tts = create_tts(cfg.voice, base_dir=cfg.base_dir)
+        await warmup_tts(opts.prewarmed_tts)
+
+
+def _voice_preflight(cfg: AntitypeConfig) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    if cfg.voice.provider == "elevenlabs":
+        if not os.environ.get(cfg.voice.api_key_env, "").strip():
+            errors.append(f"Missing required env var {cfg.voice.api_key_env}.")
+        if not cfg.voice.voice_id.strip():
+            errors.append("Set [voice].voice_id to an existing ElevenLabs voice created with consent.")
+        if cfg.voice.voice_consent is not True:
+            errors.append("Voice owner consent required: set [voice].voice_consent = true only with permission.")
+    else:
+        if sys.platform != "darwin" or platform.machine().lower() != "arm64":
+            errors.append("MLX TTS requires Apple Silicon macOS; select [voice].provider = 'elevenlabs'.")
+        ref_audio = cfg.resolve_path(cfg.voice.ref_audio)
+        exists, valid, message = _inspect_voice_ref(ref_audio, cfg.voice.sample_rate)
+        if not exists:
+            errors.append(f"Voice reference audio invalid/missing ({ref_audio}): {message}")
+        elif not valid:
+            warnings.append(f"Voice reference audio ({ref_audio}): {message}")
+        ref_text = cfg.resolve_path(cfg.voice.ref_text_path)
+        if cfg.voice.clone_mode.strip().lower() == "icl":
+            if not ref_text.is_file() or not ref_text.read_text(encoding="utf-8").strip():
+                errors.append(f"Voice reference transcript missing or empty: {ref_text}")
+    if cfg.stt.provider == "mlx" and (sys.platform != "darwin" or platform.machine().lower() != "arm64"):
+        errors.append("MLX STT requires Apple Silicon macOS; select [stt].provider = 'faster-whisper'.")
+    return errors, warnings
 
 
 def run_preflight(
@@ -140,56 +226,30 @@ def run_preflight(
             "Missing Anam avatar_id (set [avatar].avatar_id in antitype.toml, ANAM_AVATAR_ID, or pass --snap-avatar)."
         )
 
-    ref_audio = cfg.resolve_path(cfg.voice.ref_audio)
-    ref_text = cfg.resolve_path(cfg.voice.ref_text_path)
-    wav_exists, wav_fmt_ok, wav_msg = _inspect_voice_ref(ref_audio, cfg.voice.sample_rate)
-    if not wav_exists:
-        errors.append(f"Voice reference audio invalid/missing ({ref_audio}): {wav_msg}")
-    elif not wav_fmt_ok:
-        warnings.append(f"Voice reference audio ({ref_audio}): {wav_msg}")
-
-    if cfg.voice.clone_mode.strip().lower() == "icl":
-        if not ref_text.is_file() or not ref_text.read_text(encoding="utf-8").strip():
-            errors.append(f"Voice reference transcript missing or empty: {ref_text}")
+    voice_errors, voice_warnings = _voice_preflight(cfg)
+    errors.extend(voice_errors)
+    warnings.extend(voice_warnings)
 
     has_ffmpeg = shutil.which("ffmpeg") is not None
     if snap_avatar and not has_ffmpeg:
-        errors.append("ffmpeg not found on PATH (required for --snap-avatar). Install with: brew install ffmpeg")
+        errors.append("ffmpeg not found on PATH (required for --snap-avatar). Install ffmpeg and add it to PATH")
 
     if not no_hands:
         try:
-            from antitype.hands.desktop import MacDesktopController
+            from antitype.hands.desktop import DesktopController
 
-            perms = MacDesktopController.permission_status()
-            missing_perms = [
-                label
-                for key, label in (
-                    ("screen_recording", "Screen & System Audio Recording"),
-                    ("accessibility", "Accessibility"),
-                    ("input_monitoring", "Input Monitoring (for Cmd+Shift+Esc kill-switch)"),
-                )
-                if not perms.get(key, False)
-            ]
+            perms = DesktopController.permission_status()
+            missing_perms = [key for key, allowed in perms.items() if not allowed]
             if missing_perms:
-                warnings.append(
-                    "macOS privacy permissions not yet granted for this terminal: "
-                    + ", ".join(missing_perms)
-                    + ". Enable in System Settings -> Privacy & Security."
-                )
+                warnings.append("Desktop permissions unavailable: " + ", ".join(missing_perms))
         except Exception as exc:
-            warnings.append(f"Could not verify macOS permissions ({exc}).")
+            warnings.append(f"Could not verify desktop permissions ({exc}).")
 
-    uncached = [
-        model_id
-        for model_id in (cfg.voice.model, cfg.stt.model)
-        if _is_hf_model_cached(model_id) is False
-    ]
+    uncached = [model_id for label, model_id in _local_models(cfg)
+                if _speech_model_cached(cfg, label, model_id) is False]
     if uncached:
-        warnings.append(
-            "Local MLX models not yet cached ("
-            + ", ".join(uncached)
-            + "). Run `uv run antitype prefetch` beforehand to avoid first-run download delays."
-        )
+        warnings.append("Local speech models not yet cached (" + ", ".join(uncached)
+                        + "). Run `uv run antitype prefetch` before starting.")
 
     return errors, warnings
 
@@ -226,22 +286,12 @@ def _cmd_onboard(config_path: Path | None = None) -> int:
     else:
         _warn(".env", f"not found at {dotenv_file} (run: cp .env.example .env)")
 
-    ref_audio = cfg.resolve_path(cfg.voice.ref_audio)
-    ref_text = cfg.resolve_path(cfg.voice.ref_text_path)
-    wav_exists, wav_fmt_ok, wav_msg = _inspect_voice_ref(ref_audio, cfg.voice.sample_rate)
-    if not wav_exists:
-        _fail(f"Voice WAV ({ref_audio})", wav_msg)
-    elif not wav_fmt_ok:
-        _warn(f"Voice WAV ({ref_audio})", wav_msg)
-    else:
-        _ok(f"Voice WAV ({ref_audio})", wav_msg)
-
-    if ref_text.is_file() and ref_text.read_text(encoding="utf-8").strip():
-        _ok(f"Voice TXT ({ref_text})", "OK")
-    elif cfg.voice.clone_mode.strip().lower() == "icl":
-        _fail(f"Voice TXT ({ref_text})", "MISSING or empty (required for clone_mode='icl')")
-    else:
-        _ok(f"Voice TXT ({ref_text})", "optional (clone_mode='x_vector')")
+    _ok("Speech providers", f"TTS={cfg.voice.provider}, STT={cfg.stt.provider}")
+    voice_errors, voice_warnings = _voice_preflight(cfg)
+    for message in voice_errors:
+        _fail("Voice", message)
+    for message in voice_warnings:
+        _warn("Voice", message)
 
     persona_path = cfg.resolve_path("data/persona.md")
     if not persona_path.is_file():
@@ -276,10 +326,10 @@ def _cmd_onboard(config_path: Path | None = None) -> int:
     if ffmpeg_path:
         _ok("ffmpeg (webcam snap)", ffmpeg_path)
     else:
-        _warn("ffmpeg (webcam snap)", "NOT FOUND (optional; needed for snap-avatar: brew install ffmpeg)")
+        _warn("ffmpeg (webcam snap)", "NOT FOUND (optional; install ffmpeg on PATH for snap-avatar)")
 
-    for label, model_id in (("Voice model", cfg.voice.model), ("STT model", cfg.stt.model)):
-        cached = _is_hf_model_cached(model_id)
+    for label, model_id in _local_models(cfg):
+        cached = _speech_model_cached(cfg, label, model_id)
         if cached is True:
             _ok(f"{label} cache", f"CACHED ({model_id})")
         elif cached is False:
@@ -288,28 +338,16 @@ def _cmd_onboard(config_path: Path | None = None) -> int:
             _warn(f"{label} cache", f"UNKNOWN ({model_id})")
 
     try:
-        from antitype.hands.desktop import MacDesktopController
+        from antitype.hands.desktop import DesktopController
 
-        perms = MacDesktopController.permission_status()
-        for key, title in (
-            ("accessibility", "macOS Accessibility"),
-            ("screen_recording", "macOS Screen Recording"),
-            ("input_monitoring", "macOS Input Monitoring"),
-        ):
-            if perms.get(key, False):
-                _ok(title, "GRANTED")
+        perms = DesktopController.permission_status()
+        for key, allowed in perms.items():
+            if allowed:
+                _ok(f"Desktop {key}", "GRANTED")
             else:
-                _warn(title, "NOT GRANTED")
-        if not all(perms.values()):
-            print(
-                "\nAction needed for desktop control & Cmd+Shift+Esc kill-switch:\n"
-                "  System Settings -> Privacy & Security -> enable your Terminal/IDE under:\n"
-                "    1. Screen & System Audio Recording\n"
-                "    2. Accessibility\n"
-                "    3. Input Monitoring (for global Cmd+Shift+Esc kill-switch)"
-            )
+                _warn(f"Desktop {key}", "UNAVAILABLE")
     except Exception as exc:
-        _warn("macOS permissions", f"check skipped ({exc})")
+        _warn("Desktop permissions", f"check skipped ({exc})")
 
     print(f"\nSummary: {failures} failed, {warnings} warning(s).")
     if failures:
@@ -319,14 +357,13 @@ def _cmd_onboard(config_path: Path | None = None) -> int:
 
 
 def _cmd_prefetch(config_path: Path | None = None) -> int:
-    from huggingface_hub import snapshot_download
     from livekit.plugins import silero
 
     cfg = load_config(config_path)
     print("=== Antitype Model Prefetch ===")
-    for label, model_id in (("Voice TTS", cfg.voice.model), ("Whisper STT", cfg.stt.model)):
+    for label, model_id in _local_models(cfg):
         print(f"Downloading / verifying {label}: {model_id} ...", flush=True)
-        local_dir = snapshot_download(repo_id=model_id)
+        local_dir = _speech_model_path(cfg, label, model_id, cached_only=False)
         print(f"  Ready: {local_dir}")
 
     print("Verifying Silero VAD weights ...", flush=True)
@@ -341,31 +378,34 @@ def _cmd_prefetch(config_path: Path | None = None) -> int:
 
 def _cmd_test_voice(config_path: Path | None = None) -> int:
     cfg = load_config(config_path)
-    ref_audio = cfg.resolve_path(cfg.voice.ref_audio)
-    ref_text_path = cfg.resolve_path(cfg.voice.ref_text_path)
-    ref_text = (
-        ref_text_path.read_text(encoding="utf-8").strip()
-        if ref_text_path.is_file()
-        else ""
-    )
-    spike_script = _REPO_ROOT / "spikes" / "gate_a_tts.py"
-    cmd = [
-        sys.executable,
-        str(spike_script),
-        "--model",
-        cfg.voice.model,
-        "--ref-audio",
-        str(ref_audio),
-        "--clone-mode",
-        cfg.voice.clone_mode,
-        "--streaming-interval",
-        str(cfg.voice.streaming_interval),
-        "--max-tokens",
-        str(cfg.voice.max_tokens),
-    ]
-    if ref_text:
-        cmd.extend(["--ref-text", ref_text])
-    return subprocess.call(cmd)
+    from antitype.voice import create_tts, warmup_tts
+    import wave
+
+    errors, _warnings = _voice_preflight(cfg)
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+
+    async def _test() -> None:
+        engine = create_tts(cfg.voice, base_dir=cfg.base_dir)
+        output = cfg.resolve_path("data/test_voice.wav")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            await warmup_tts(engine)
+            with wave.open(str(output), "wb") as wav:
+                wav.setnchannels(engine.num_channels)
+                wav.setsampwidth(2)
+                wav.setframerate(engine.sample_rate)
+                async with engine.synthesize("Hello. This is your Antitype voice test.") as stream:
+                    async for chunk in stream:
+                        wav.writeframes(bytes(chunk.frame.data))
+            print(f"Voice test written to {output}")
+        finally:
+            await engine.aclose()
+
+    asyncio.run(_test())
+    return 0
 
 
 def _cmd_serve(host: str, port: int, config_path: Path | None = None) -> int:
@@ -499,9 +539,8 @@ def _make_spawn_entrypoint(cfg: AntitypeConfig, opts: _SpawnOptions):
             run_proactive_updates,
         )
         from antitype.bus import InMemoryTaskBus
-        from antitype.hands import ComputerUseWorker, MacDesktopController, QuartzKillSwitch
-        from antitype.stt import MlxWhisperSTT
-        from antitype.voice import QwenLiveKitTTS, wrap_livekit_tts
+        from antitype.hands import ComputerUseWorker, DesktopController, KillSwitch
+        from antitype.voice import create_tts, warmup_tts, wrap_livekit_tts
 
         room_name = getattr(getattr(ctx, "room", None), "name", "unknown")
         with _ACTIVE_ROOM_LOCK:
@@ -526,7 +565,7 @@ def _make_spawn_entrypoint(cfg: AntitypeConfig, opts: _SpawnOptions):
         hands_task: asyncio.Task[None] | None = None
         grace_task: asyncio.Task[None] | None = None
         session: AgentSession | None = None
-        killswitch: QuartzKillSwitch | None = None
+        killswitch: KillSwitch | None = None
         anam_api_key = ""
         connected = False
 
@@ -540,9 +579,12 @@ def _make_spawn_entrypoint(cfg: AntitypeConfig, opts: _SpawnOptions):
             connected = True
             bus = InMemoryTaskBus(task=opts.task, status="running", last_step="Starting task")
 
-            desktop = MacDesktopController(blocked_apps=cfg.safety.blocked_apps)
-            killswitch = QuartzKillSwitch(on_trigger=lambda: (desktop.halt(), bus.halt()))
-            killswitch.start()
+            desktop = DesktopController(blocked_apps=cfg.safety.blocked_apps)
+            killswitch = KillSwitch(on_trigger=lambda: (desktop.halt(), bus.halt()))
+            if not killswitch.start():
+                desktop.halt()
+                bus.halt()
+                raise RuntimeError("Kill-switch failed to start; refusing desktop session.")
 
             async def _forward_bus_events() -> None:
                 async for ev in bus.events():
@@ -560,15 +602,13 @@ def _make_spawn_entrypoint(cfg: AntitypeConfig, opts: _SpawnOptions):
             brain_llm = build_brain_llm(cfg.anthropic)
             brain_llm.prewarm()
 
-            whisper_stt = MlxWhisperSTT.from_config(cfg.stt)
-            if not opts.stt_prewarmed:
-                await whisper_stt.warmup()
+            stt_engine = opts.prewarmed_stt or _create_configured_stt(cfg)
+            if opts.prewarmed_stt is None:
+                await stt_engine.warmup()
 
-            if opts.prewarmed_synth is not None:
-                qwen_tts = QwenLiveKitTTS(opts.prewarmed_synth)
-            else:
-                qwen_tts = QwenLiveKitTTS.from_config(cfg.voice, base_dir=cfg.base_dir)
-                await qwen_tts.warmup()
+            tts_engine = opts.prewarmed_tts or create_tts(cfg.voice, base_dir=cfg.base_dir)
+            if opts.prewarmed_tts is None:
+                await warmup_tts(tts_engine)
 
             vad_silence_s = cfg.stt.vad_silence_ms / 1000.0
             vad = (
@@ -580,10 +620,10 @@ def _make_spawn_entrypoint(cfg: AntitypeConfig, opts: _SpawnOptions):
                 )
             )
             session = AgentSession(
-                stt=stt.StreamAdapter(stt=whisper_stt, vad=vad),
+                stt=stt.StreamAdapter(stt=stt_engine, vad=vad),
                 vad=vad,
                 llm=brain_llm,
-                tts=wrap_livekit_tts(qwen_tts),
+                tts=wrap_livekit_tts(tts_engine),
                 turn_handling=TurnHandlingOptions(
                     endpointing=EndpointingOptions(min_delay=vad_silence_s),
                     preemptive_generation={"enabled": False},
@@ -673,7 +713,7 @@ def _make_spawn_entrypoint(cfg: AntitypeConfig, opts: _SpawnOptions):
                         {"status": cur.status, "summary": cur.last_step},
                     )
 
-            # Handle any caller that already published audio while local MLX models were warming up.
+            # Handle any caller that already published audio while speech providers were warming up.
             for existing in ctx.room.remote_participants.values():
                 if any(
                     getattr(pub, "kind", None) == rtc.TrackKind.KIND_AUDIO
@@ -830,9 +870,9 @@ def _cmd_snap_avatar(
     if list_only:
         cams = list_cameras()
         if not cams:
-            print("No AVFoundation webcams detected.")
+            print("No webcams detected.")
             return 1
-        print("Available macOS webcams:")
+        print("Available webcams:")
         for idx, cam_name in cams:
             print(f"  [{idx}] {cam_name}")
         return 0
@@ -936,8 +976,8 @@ def _cmd_spawn(
     from livekit.agents import AgentServer, JobExecutorType
     from livekit.plugins import anam as _anam, anthropic as _anthropic, silero
     import antitype.brain as _brain  # noqa: F401
-    from antitype.stt import MlxWhisperSTT
-    from antitype.voice import QwenVoiceSynthesizer
+    if cfg.voice.provider == "elevenlabs":
+        from livekit.plugins import elevenlabs as _elevenlabs  # noqa: F401
 
     async def _run_spawn() -> int:
         runner = None
@@ -970,26 +1010,19 @@ def _cmd_spawn(
                     return 1
 
             if not no_prewarm:
-                logger.info("Prewarming local MLX voice/STT models and Silero VAD...")
-                from antitype.mlx_worker import get_mlx_executor
-
-                synth = QwenVoiceSynthesizer.from_config(cfg.voice, base_dir=cfg.base_dir)
-                stt_probe = MlxWhisperSTT.from_config(cfg.stt)
-                await stt_probe.warmup()
-                await loop.run_in_executor(get_mlx_executor(), synth.warmup)
-                opts.prewarmed_synth = synth
-                opts.stt_prewarmed = True
+                logger.info("Preparing configured speech providers and Silero VAD...")
+                await _prewarm_speech(cfg, opts)
                 opts.prewarmed_vad = await asyncio.to_thread(
                     silero.VAD.load,
                     min_silence_duration=cfg.stt.vad_silence_ms / 1000.0,
                     min_speech_duration=0.15,
                 )
-                logger.info("Local MLX models and Silero VAD ready.")
+                logger.info("Configured speech providers and Silero VAD ready.")
 
             if not no_web and actual_port is not None:
                 print(f"\nLiveKit Room:     {active_room}")
                 print(f"OBS /stage URL:   http://127.0.0.1:{actual_port}/stage?k={auth_token}")
-                print(f"Interactive Mac:  http://127.0.0.1:{actual_port}/stage?k={auth_token}&mic=1")
+                print(f"Interactive PC:   http://127.0.0.1:{actual_port}/stage?k={auth_token}&mic=1")
                 print(f"Local /phone URL: http://127.0.0.1:{actual_port}/phone?k={auth_token}")
                 print(
                     f"iPhone HTTPS tip: tailscale serve https / http://127.0.0.1:{actual_port}  (private, recommended)\n"
@@ -1061,6 +1094,12 @@ def _cmd_spawn(
                         await asyncio.wait_for(server.aclose(), timeout=5.0)
                 except Exception:
                     logger.debug("server.aclose() skipped/timed out", exc_info=True)
+            for engine in (opts.prewarmed_tts, opts.prewarmed_stt):
+                if engine is not None:
+                    try:
+                        await engine.aclose()
+                    except Exception:
+                        logger.debug("Speech provider cleanup skipped", exc_info=True)
             if runner is not None:
                 try:
                     await asyncio.wait_for(runner.cleanup(), timeout=3.0)
@@ -1100,17 +1139,17 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "onboard",
         parents=[config_parent],
-        help="Verify voice files, persona, env vars, models, and macOS permissions.",
+        help="Verify speech providers, persona, env vars, models, and desktop permissions.",
     )
     sub.add_parser(
         "prefetch",
         parents=[config_parent],
-        help="Download and cache local MLX voice/STT models and Silero VAD.",
+        help="Download configured local speech models and Silero VAD (no cloud voice uploads).",
     )
     sub.add_parser(
         "test-voice",
         parents=[config_parent],
-        help="Run Gate A warm local Qwen3-TTS benchmark.",
+        help="Synthesize configured speech to data/test_voice.wav (uses cloud TTS when selected).",
     )
 
     serve_p = sub.add_parser(
@@ -1126,8 +1165,8 @@ def _build_parser() -> argparse.ArgumentParser:
         parents=[config_parent],
         help="Capture a webcam frame and create a live one-shot Anam avatar via API.",
     )
-    snap_p.add_argument("--list-cameras", action="store_true", help="List available macOS webcams and exit.")
-    snap_p.add_argument("--camera", default="0", help="AVFoundation camera index (default: 0).")
+    snap_p.add_argument("--list-cameras", action="store_true", help="List available webcams and exit.")
+    snap_p.add_argument("--camera", default="0", help="Camera index or Windows DirectShow device name (default: 0).")
     snap_p.add_argument("--image", type=Path, default=None, help="Upload an existing image instead of snapping webcam.")
     snap_p.add_argument("--countdown", type=int, default=3, help="Countdown seconds before capture (default: 3).")
     snap_p.add_argument("--name", default="Antitype Clone", help="Anam avatar displayName.")
@@ -1155,7 +1194,7 @@ def _build_parser() -> argparse.ArgumentParser:
     spawn_p = sub.add_parser(
         "spawn",
         parents=[config_parent],
-        help="Boot Voice Brain + Anam Avatar + macOS Computer-Use Worker.",
+        help="Boot Voice Brain + Anam Avatar + desktop Computer-Use Worker.",
     )
     spawn_p.add_argument("--task", required=True, help="Natural-language desktop task.")
     spawn_p.add_argument("--no-hands", action="store_true", help="Disable desktop worker (voice/avatar only).")
@@ -1169,7 +1208,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --snap-avatar, hard-delete the ephemeral avatar from Anam on teardown.",
     )
-    spawn_p.add_argument("--camera", default="0", help="AVFoundation camera index for --snap-avatar (default: 0).")
+    spawn_p.add_argument("--camera", default="0", help="Camera index or Windows device name for --snap-avatar (default: 0).")
     spawn_p.add_argument("--countdown", type=int, default=3, help="Countdown seconds for --snap-avatar (default: 3).")
     spawn_p.add_argument(
         "--greeting",
