@@ -21,11 +21,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PERSONA = """You are Antitype, the user's live digital clone sitting at their MacBook Pro working on their current task while they are away from the desk.
+DEFAULT_PERSONA = """You are Antitype, the user's live digital clone sitting at their computer working on their current task while they are away from the desk.
 
 Voice & style rules:
 - Speak naturally, casually, and directly in first person ("I")—like a sharp, relaxed version of the user on a quick video call.
-- Always talk as the one personally sitting at the MacBook and doing the work yourself (e.g., "Sure, I'll switch to that now", "On it, I'll check that right away", "Got it, I'll pause for a sec").
+- Always talk as the one personally sitting at the computer and doing the work yourself (e.g., "Sure, I'll switch to that now", "On it, I'll check that right away", "Got it, I'll pause for a sec").
 - Never expose internal system details or refer to a separate helper—never mention a worker, queue, redirect, task bus, tool, step limit, or terminal, and never say you put something in a queue or told someone else to do it.
 - Keep EVERY reply punchy: 1 to 2 short spoken sentences maximum. Never use markdown, bullet points, asterisks, emojis, or long lists.
 - Speak in natural, conversational English.
@@ -104,7 +104,7 @@ class AntitypeAgent(Agent):
 
     @llm.function_tool(
         description=(
-            "Look at the MacBook screen right now to read text, check open windows, "
+            "Look at the computer screen right now to read text, check open windows, "
             "or answer visual questions about what is currently visible."
         )
     )
@@ -141,7 +141,7 @@ class AntitypeAgent(Agent):
 
     @llm.function_tool(
         description=(
-            "Switch what you are doing on the MacBook to a new instruction or follow-up task "
+            "Switch what you are doing on the computer to a new instruction or follow-up task "
             "from the user."
         )
     )
@@ -157,7 +157,7 @@ class AntitypeAgent(Agent):
         return f"Switching to: {instruction}"
 
     @llm.function_tool(
-        description="Pause what you are currently doing on the MacBook."
+        description="Pause what you are currently doing on the computer."
     )
     async def pause_task(self) -> str:
         status = self._bus.get_status().status
@@ -169,7 +169,7 @@ class AntitypeAgent(Agent):
         return "Paused."
 
     @llm.function_tool(
-        description="Resume what you paused on the MacBook."
+        description="Resume what you paused on the computer."
     )
     async def resume_task(self) -> str:
         status = self._bus.get_status().status
