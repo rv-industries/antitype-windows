@@ -117,6 +117,11 @@ class WindowsDesktopTests(unittest.TestCase):
         self.assertTrue(self.desktop.is_halted)
         self.assertEqual(self.backend.events, [])
 
+    def test_stop_releases_separately_held_mouse_button(self):
+        self.desktop.mouse_down()
+        self.desktop.halt()
+        self.assertEqual(self.backend.events[-1], ("button", "left", False))
+
     def test_unicode_and_release_on_mid_typing_stop(self):
         self.desktop.type_text("ü\n")
         self.assertIn(("key", "ü", True), self.backend.events)

@@ -1,3 +1,9 @@
+> **Windows 10/11 x64 CPU port:** start with [README-WINDOWS.md](README-WINDOWS.md).
+> It covers setup, API keys, consented cloud voice, CPU STT, **Ctrl+Alt+F10**,
+> blocked applications and untested live-desktop/API paths. Use an isolated test
+> machine only. The original Mac-specific instructions below are retained for
+> upstream context; they are **not** the Windows setup.
+
 # Antitype
 
 **A live AI clone with your face, voice, and computer.**

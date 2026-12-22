@@ -39,17 +39,23 @@ class NativeWindowsBackend:
         self.gui.EnumWindows(visit, None)
         return names
 
+    @staticmethod
+    def _primary(capture):
+        # The Windows primary display owns the virtual-desktop origin. Do not
+        # rely on enumeration order in mixed/multiple-monitor configurations.
+        return next(m for m in capture.monitors[1:] if m["left"] == 0 and m["top"] == 0)
+
     def size(self):
         import mss
         with mss.mss() as capture:
-            monitor = capture.monitors[1]
+            monitor = self._primary(capture)
             return monitor["width"], monitor["height"]
 
     def capture(self):
         import mss
         from PIL import Image
         with mss.mss() as capture:
-            frame = capture.grab(capture.monitors[1])
+            frame = capture.grab(self._primary(capture))
             return Image.frombytes("RGB", frame.size, frame.rgb)
 
     def position(self):
@@ -69,7 +75,10 @@ class NativeWindowsBackend:
         aliases = {"return": "enter", "escape": "esc", "backspace": "backspace",
                    "pageup": "page_up", "pagedown": "page_down",
                    "super": "cmd", "command": "cmd", "meta": "cmd",
-                   "control": "ctrl", "option": "alt", "forward_delete": "delete"}
+                    "control": "ctrl", "control_l": "ctrl_l", "control_r": "ctrl_r",
+                   "super_l": "cmd_l", "super_r": "cmd_r",
+                   "meta_l": "cmd_l", "meta_r": "cmd_r",
+                   "option": "alt", "forward_delete": "delete"}
         key = aliases.get(key, key)
         resolved = getattr(self.Key, key, None)
         if resolved is None:
@@ -91,6 +100,8 @@ class WindowsDesktopController:
         self._blocked_apps = {self._normalize(a) for a in (blocked_apps or [])}
         self._halted = threading.Event()
         self._lock = threading.RLock()
+        self._button_lock = threading.RLock()
+        self._buttons_down = set()
         self._max_width = max_width
         self._screen_w, self._screen_h = self._backend.size()
         self._set_capture_size()
@@ -119,6 +130,26 @@ class WindowsDesktopController:
     def halt(self):
         # Never waits for asyncio or the capture lock.
         self._halted.set()
+        with self._button_lock:
+            for name in tuple(self._buttons_down):
+                try:
+                    self._backend.button(name, False)
+                except Exception:
+                    # The halt latch must survive OS/session teardown.
+                    pass
+                finally:
+                    self._buttons_down.discard(name)
+
+    def _button(self, name, pressed):
+        with self._button_lock:
+            if pressed:
+                self._guard()
+                self._buttons_down.add(name)
+            try:
+                self._backend.button(name, pressed)
+            finally:
+                if not pressed:
+                    self._buttons_down.discard(name)
 
     @staticmethod
     def permission_status():
@@ -195,11 +226,11 @@ class WindowsDesktopController:
         if x is not None and y is not None:
             self.move(x, y)
         self._guard()
-        self._backend.button("left", True)
+        self._button("left", True)
 
     def mouse_up(self, x=None, y=None):
         # Releases must work even after the stop/guard trips.
-        self._backend.button("left", False)
+        self._button("left", False)
 
     def click(self, x=None, y=None, *, button="left", double=False, clicks=1):
         if button not in {"left", "right", "middle"}:
@@ -209,9 +240,9 @@ class WindowsDesktopController:
         for _ in range(2 if double else max(1, min(3, clicks))):
             self._guard()
             try:
-                self._backend.button(button, True)
+                self._button(button, True)
             finally:
-                self._backend.button(button, False)
+                self._button(button, False)
             time.sleep(0.03)
 
     def drag(self, x1, y1, x2, y2):
